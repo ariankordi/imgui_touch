@@ -6,12 +6,25 @@
 
 #include "imgui.h"
 #include "imgui_citro3d.h"
+#include "imgui_font.h"
 #include "imgui_touch.h"
 #include "imgui_internal.h"  // ImGuiInputTextState
 #include <3ds.h>
 #include <citro3d.h>
 #include <float.h>
 #include <stdio.h>
+#include <stdlib.h>
+
+// The renderer calls this, then draws with the system font's textures: Dear ImGui keeps its own font here
+void imgui::ctru::initSystemFont()
+{
+    Result result = fontEnsureMapped();
+    if (R_FAILED(result))
+    {
+        fprintf(stderr, "fontEnsureMapped: 0x%08lX\n", (unsigned long)result);
+        abort();
+    }
+}
 
 static const ImVec2 BOTTOM_SCREEN_SIZE(320.0f, 240.0f);
 
