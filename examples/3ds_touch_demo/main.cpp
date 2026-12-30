@@ -30,7 +30,7 @@ void imgui::ctru::initSystemFont()
 
 static const ImVec2 BOTTOM_SCREEN_SIZE(320.0f, 240.0f);
 
-// A tap: the active text field may open the keyboard. Not after a hold (it selects text) or a long press.
+// A tap, or the A button: the active text field may open the keyboard. Not after a hold (it selects text) or a long press.
 static bool keyboard_requested = false;
 
 // The finger, to Dear ImGui (as the mouse) and to the touch layer
@@ -65,6 +65,50 @@ static void ForwardFinger()
     io.AddMousePosEvent(pos.x, pos.y);
     io.AddMouseButtonEvent(0, down);
     was_down = down;
+}
+
+// The Circle Pad or a New 3DS's C-Stick, whichever is pushed further: -1 to 1 on each axis, y up
+static ImVec2 ReadStick()
+{
+    circlePosition stick, c_stick;
+    hidCircleRead(&stick);
+    hidCstickRead(&c_stick);  // centered on the other consoles
+    if (abs(c_stick.dx) + abs(c_stick.dy) > abs(stick.dx) + abs(stick.dy))
+        stick = c_stick;
+    auto axis = [](float value)
+    {
+        const float dead_zone = 0.3f, full = 0.9f, range = 156.0f;
+        float amount = ImSaturate((ImFabs(value) / range - dead_zone) / (full - dead_zone));
+        return value < 0.0f ? -amount : amount;
+    };
+    return ImVec2(axis(stick.dx), axis(stick.dy));
+}
+
+// The buttons and the stick, to Dear ImGui's navigation. The mapping is ftpd's:
+// https://github.com/mtheall/ftpd/blob/master/source/3ds/imgui_ctru.cpp
+static void ForwardGamepad(ImVec2 stick)
+{
+    static const struct { u32 buttons; ImGuiKey key; } mapping[] = {
+        {KEY_A, ImGuiKey_GamepadFaceRight},
+        {KEY_B, ImGuiKey_GamepadFaceDown},
+        {KEY_X, ImGuiKey_GamepadFaceUp},
+        {KEY_Y, ImGuiKey_GamepadFaceLeft},
+        {KEY_L | KEY_ZL, ImGuiKey_GamepadL1},
+        {KEY_R | KEY_ZR, ImGuiKey_GamepadR1},
+        {KEY_DUP, ImGuiKey_GamepadDpadUp},
+        {KEY_DDOWN, ImGuiKey_GamepadDpadDown},
+        {KEY_DLEFT, ImGuiKey_GamepadDpadLeft},
+        {KEY_DRIGHT, ImGuiKey_GamepadDpadRight},
+    };
+    ImGuiIO& io = ImGui::GetIO();
+    for (const auto& button : mapping)
+        io.AddKeyEvent(button.key, (hidKeysHeld() & button.buttons) != 0);
+    io.AddKeyAnalogEvent(ImGuiKey_GamepadLStickLeft, stick.x < 0.0f, ImMax(-stick.x, 0.0f));
+    io.AddKeyAnalogEvent(ImGuiKey_GamepadLStickRight, stick.x > 0.0f, ImMax(stick.x, 0.0f));
+    io.AddKeyAnalogEvent(ImGuiKey_GamepadLStickUp, stick.y > 0.0f, ImMax(stick.y, 0.0f));
+    io.AddKeyAnalogEvent(ImGuiKey_GamepadLStickDown, stick.y < 0.0f, ImMax(-stick.y, 0.0f));
+    if (hidKeysDown() & KEY_A)
+        keyboard_requested = true;
 }
 
 // The keyboard counts characters, and a text field bytes: Japanese takes 3 per character
@@ -112,7 +156,7 @@ static void UpdateKeyboard()
         swkbdSetPasswordMode(&keyboard, SWKBD_PASSWORD_HIDE_DELAY);
     SwkbdButton button = swkbdInputText(&keyboard, text.Data, text.Size);
     if (swkbdGetResult(&keyboard) < 0)
-        printf("\x1b[9;1HswkbdInputText: error %d\n", swkbdGetResult(&keyboard));
+        printf("\x1b[10;1HswkbdInputText: error %d\n", swkbdGetResult(&keyboard));
 
     if (button == SWKBD_BUTTON_CONFIRM)  // replaces the field's text
     {
@@ -126,7 +170,7 @@ static void UpdateKeyboard()
     {
         gspWaitForVBlank();
         hidScanInput();
-    } while (hidKeysHeld() & (KEY_TOUCH | KEY_START));
+    } while (hidKeysHeld() & (KEY_TOUCH | KEY_START | KEY_A));
 }
 
 // The renderer takes both screens as one display: the top one (400x240), and the bottom one centered below it. Dear
@@ -148,7 +192,9 @@ int main(int, char**)
 {
     gfxInitDefault();
     consoleInit(GFX_TOP, nullptr);
-    printf("imgui_touch %s, Dear ImGui %s\n\nSTART: exit\n", IMGUI_TOUCH_VERSION, IMGUI_VERSION);
+    printf("imgui_touch %s, Dear ImGui %s\n\n"
+           "D-Pad, A, B: navigate   Circle Pad: scroll\n"
+           "START: exit\n", IMGUI_TOUCH_VERSION, IMGUI_VERSION);
 
     C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
     C3D_RenderTarget* target = C3D_RenderTargetCreate(240, 320, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
@@ -161,6 +207,9 @@ int main(int, char**)
     io.IniFilename = nullptr;
     io.DisplaySize = BOTTOM_SCREEN_SIZE;
     io.ConfigFlags |= ImGuiConfigFlags_IsTouchScreen;  // thin scroll bars
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+    io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+    io.ConfigNavSwapGamepadButtons = true;  // A activates, B cancels
     ImGui::StyleColorsDark();
     imgui::citro3d::init();
 
@@ -173,6 +222,7 @@ int main(int, char**)
         if (hidKeysDown() & KEY_START)
             break;
         ForwardFinger();
+        ForwardGamepad(ReadStick());
 
         u64 tick = svcGetSystemTick();
         io.DeltaTime = (float)((tick - last_tick) / (CPU_TICKS_PER_MSEC * 1000.0));
@@ -194,7 +244,7 @@ int main(int, char**)
         imgui::citro3d::render(nullptr, nullptr, target);  // clears the target too
         C3D_FrameEnd(0);
 
-        printf("\x1b[5;1HFrame:     %6.2f ms\nDear ImGui:%6.2f ms (CPU)\n", io.DeltaTime * 1000.0f, imgui_ms);
+        printf("\x1b[7;1HFrame:     %6.2f ms\nDear ImGui:%6.2f ms (CPU)\n", io.DeltaTime * 1000.0f, imgui_ms);
 
         UpdateKeyboard();
     }
