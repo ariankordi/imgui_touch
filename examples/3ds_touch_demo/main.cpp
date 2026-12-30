@@ -15,7 +15,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-// The renderer calls this, then draws with the system font's textures: Dear ImGui keeps its own font here
+#ifndef IMGUI_TOUCH_3DS_SYSTEM_FONT  // else ftpd's imgui_font.cpp gives the system font to Dear ImGui
+// The renderer calls this, then takes the system font's textures. Dear ImGui keeps its own font.
 void imgui::ctru::initSystemFont()
 {
     Result result = fontEnsureMapped();
@@ -25,6 +26,7 @@ void imgui::ctru::initSystemFont()
         abort();
     }
 }
+#endif
 
 static const ImVec2 BOTTOM_SCREEN_SIZE(320.0f, 240.0f);
 
