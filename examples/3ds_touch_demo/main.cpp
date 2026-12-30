@@ -4,14 +4,14 @@
 //
 // The screen reports one finger only: no pinch. The text fields open the system's software keyboard.
 
+#define IMGUI_DEFINE_MATH_OPERATORS
 #include "imgui.h"
 #include "imgui_citro3d.h"
 #include "imgui_font.h"
 #include "imgui_touch.h"
-#include "imgui_internal.h"  // ImGuiInputTextState
+#include "imgui_internal.h"  // the active text field, ImVec4's operators
 #include <3ds.h>
 #include <citro3d.h>
-#include <float.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -30,11 +30,15 @@ void imgui::ctru::initSystemFont()
 
 static const ImVec2 BOTTOM_SCREEN_SIZE(320.0f, 240.0f);
 
+// A tap: the active text field may open the keyboard. Not after a hold (it selects text) or a long press.
+static bool keyboard_requested = false;
+
 // The finger, to Dear ImGui (as the mouse) and to the touch layer
 static void ForwardFinger()
 {
     static bool was_down = false;
-    static ImVec2 pos;
+    static ImVec2 pos, start_pos;
+    static double start_time;
     bool down = (hidKeysHeld() & KEY_TOUCH) != 0;
     if (!down && !was_down)
         return;
@@ -44,6 +48,15 @@ static void ForwardFinger()
         hidTouchRead(&touch);
         pos = ImVec2(touch.px, touch.py);
     }
+    if (!was_down)
+    {
+        start_pos = pos;
+        start_time = ImGui::GetTime();
+    }
+    const float tap_max_move = 10.0f;  // pixels
+    keyboard_requested = !down && ImLengthSqr(pos - start_pos) <= tap_max_move * tap_max_move
+                         && ImGui::GetTime() - start_time < ImGuiTouch::GetConfig().LongPressSeconds;
+
     ImGuiTouchPhase phase = !was_down ? ImGuiTouchPhase_Began : down ? ImGuiTouchPhase_Moved : ImGuiTouchPhase_Ended;
     ImGuiTouch::AddFingerEvent(0, pos, phase);  // imgui_touch
 
@@ -51,38 +64,46 @@ static void ForwardFinger()
     io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
     io.AddMousePosEvent(pos.x, pos.y);
     io.AddMouseButtonEvent(0, down);
-    if (!down)
-        io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);  // no finger: nothing stays hovered
     was_down = down;
 }
 
+// The keyboard counts characters, and a text field bytes: Japanese takes 3 per character
+static SwkbdCallbackResult CheckTextLength(void* max_length, const char** message, const char*, size_t length)
+{
+    if (length <= *(const size_t*)max_length)
+        return SWKBD_CALLBACK_OK;
+    *message = "This text is too long for the field.";
+    return SWKBD_CALLBACK_CONTINUE;
+}
+
 // The system's software keyboard, for the active text field: it covers both screens, and returns once the user is done.
-// Call between two frames. Returns true if the keyboard was shown.
-static bool UpdateKeyboard()
+// Call between two frames. As ftpd does: https://github.com/mtheall/ftpd/blob/master/source/3ds/imgui_ctru.cpp
+static void UpdateKeyboard()
 {
     static bool closing = false;
     ImGuiContext& g = *ImGui::GetCurrentContext();
     ImGuiIO& io = ImGui::GetIO();
-    if (io.MouseDown[0] || g.InputEventsQueue.Size > 0)  // the tap, or the keyboard's text, is still on its way
-        return false;
-    if (closing)  // the field took the text: leave it, so that the next tap opens the keyboard again
+    if (closing)  // the last frame gave the field its text: leave it
     {
         ImGui::ClearActiveID();
         closing = false;
-        return false;
+        return;
     }
+    if (!keyboard_requested || io.MouseDown[0] || g.InputEventsQueue.Size > 0)  // the tap may still be on its way
+        return;
     ImGuiInputTextState* state = ImGui::GetInputTextState(ImGui::GetActiveID());
     if (!io.WantTextInput || state == nullptr)
-        return false;
+        return;
 
-    // The limit is in UTF-16 units, at most 3 bytes each in UTF-8. The result needs room for all of them:
-    // swkbdInputText() writes its final zero past the end of a shorter buffer.
-    const int max_length = state->BufCapacity - 1;
+    // Room for max_length characters of 3 bytes: a cancelled text is not checked, and swkbdInputText() writes its final
+    // zero past the end of a shorter buffer
+    size_t max_length = state->BufCapacity - 1;
     ImVector<char> text;
     text.resize(max_length * 3 + 1);
     SwkbdState keyboard;
     swkbdInit(&keyboard, SWKBD_TYPE_NORMAL, 2, max_length);
     swkbdSetInitialText(&keyboard, state->GetText());
+    swkbdSetFilterCallback(&keyboard, CheckTextLength, &max_length);
     u32 features = SWKBD_DARKEN_TOP_SCREEN | SWKBD_PREDICTIVE_INPUT;
     if (state->Flags & ImGuiInputTextFlags_Multiline)
         features |= SWKBD_MULTILINE;
@@ -93,19 +114,19 @@ static bool UpdateKeyboard()
     if (swkbdGetResult(&keyboard) < 0)
         printf("\x1b[9;1HswkbdInputText: error %d\n", swkbdGetResult(&keyboard));
 
-    if (button == SWKBD_BUTTON_CONFIRM)  // replaces the field's text, as if typed over it
+    if (button == SWKBD_BUTTON_CONFIRM)  // replaces the field's text
     {
-        state->SelectAll();
-        if (text[0] != 0)
-            io.AddInputCharactersUTF8(text.Data);
-        else
-        {
-            io.AddKeyEvent(ImGuiKey_Backspace, true);
-            io.AddKeyEvent(ImGuiKey_Backspace, false);
-        }
+        state->ClearText();
+        io.AddInputCharactersUTF8(text.Data);
     }
+    keyboard_requested = false;
     closing = true;
-    return true;
+
+    do  // what closed the keyboard is not for the demo
+    {
+        gspWaitForVBlank();
+        hidScanInput();
+    } while (hidKeysHeld() & (KEY_TOUCH | KEY_START));
 }
 
 // The renderer takes both screens as one display: the top one (400x240), and the bottom one centered below it. Dear
@@ -116,17 +137,9 @@ static void MoveToBottomScreen(ImDrawData* draw_data)
     for (ImDrawList* draw_list : draw_data->CmdLists)
     {
         for (ImDrawVert& vertex : draw_list->VtxBuffer)
-        {
-            vertex.pos.x += offset.x;
-            vertex.pos.y += offset.y;
-        }
+            vertex.pos += offset;
         for (ImDrawCmd& cmd : draw_list->CmdBuffer)
-        {
-            cmd.ClipRect.x += offset.x;
-            cmd.ClipRect.y += offset.y;
-            cmd.ClipRect.z += offset.x;
-            cmd.ClipRect.w += offset.y;
-        }
+            cmd.ClipRect += ImVec4(offset.x, offset.y, offset.x, offset.y);
     }
     draw_data->DisplaySize = ImVec2(400.0f, 480.0f);
 }
@@ -183,8 +196,7 @@ int main(int, char**)
 
         printf("\x1b[5;1HFrame:     %6.2f ms\nDear ImGui:%6.2f ms (CPU)\n", io.DeltaTime * 1000.0f, imgui_ms);
 
-        if (UpdateKeyboard())
-            last_tick = svcGetSystemTick();  // the time in the keyboard is not a frame's
+        UpdateKeyboard();
     }
 
     imgui::citro3d::exit();
