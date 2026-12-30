@@ -1,0 +1,124 @@
+// imgui_touch's touch demo on the Nintendo 3DS: the demo on the bottom screen, the time per frame on the top one.
+// Dear ImGui has no backend for it: ftpd's citro3d renderer draws, and libctru gives the finger here.
+// https://github.com/pthom/imgui_touch (MIT license)
+//
+// The screen reports one finger only: no pinch. The text fields have no keyboard.
+
+#include "imgui.h"
+#include "imgui_citro3d.h"
+#include "imgui_touch.h"
+#include <3ds.h>
+#include <citro3d.h>
+#include <float.h>
+#include <stdio.h>
+
+static const ImVec2 BOTTOM_SCREEN_SIZE(320.0f, 240.0f);
+
+// The finger, to Dear ImGui (as the mouse) and to the touch layer
+static void ForwardFinger()
+{
+    static bool was_down = false;
+    static ImVec2 pos;
+    bool down = (hidKeysHeld() & KEY_TOUCH) != 0;
+    if (!down && !was_down)
+        return;
+    if (down)  // once the finger lifted, the screen gives no position: the last one stays
+    {
+        touchPosition touch;
+        hidTouchRead(&touch);
+        pos = ImVec2(touch.px, touch.py);
+    }
+    ImGuiTouchPhase phase = !was_down ? ImGuiTouchPhase_Began : down ? ImGuiTouchPhase_Moved : ImGuiTouchPhase_Ended;
+    ImGuiTouch::AddFingerEvent(0, pos, phase);  // imgui_touch
+
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
+    io.AddMousePosEvent(pos.x, pos.y);
+    io.AddMouseButtonEvent(0, down);
+    if (!down)
+        io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);  // no finger: nothing stays hovered
+    was_down = down;
+}
+
+// The renderer takes both screens as one display: the top one (400x240), and the bottom one centered below it. Dear
+// ImGui only knows the bottom one here, so that the popups stay where a finger reaches them: move what it drew.
+static void MoveToBottomScreen(ImDrawData* draw_data)
+{
+    const ImVec2 offset(40.0f, 240.0f);
+    for (ImDrawList* draw_list : draw_data->CmdLists)
+    {
+        for (ImDrawVert& vertex : draw_list->VtxBuffer)
+        {
+            vertex.pos.x += offset.x;
+            vertex.pos.y += offset.y;
+        }
+        for (ImDrawCmd& cmd : draw_list->CmdBuffer)
+        {
+            cmd.ClipRect.x += offset.x;
+            cmd.ClipRect.y += offset.y;
+            cmd.ClipRect.z += offset.x;
+            cmd.ClipRect.w += offset.y;
+        }
+    }
+    draw_data->DisplaySize = ImVec2(400.0f, 480.0f);
+}
+
+int main(int, char**)
+{
+    gfxInitDefault();
+    consoleInit(GFX_TOP, nullptr);
+    printf("imgui_touch %s, Dear ImGui %s\n\nSTART: exit\n", IMGUI_TOUCH_VERSION, IMGUI_VERSION);
+
+    C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
+    C3D_RenderTarget* target = C3D_RenderTargetCreate(240, 320, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
+    C3D_RenderTargetSetOutput(target, GFX_BOTTOM, GFX_LEFT,
+                              GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8));
+
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = BOTTOM_SCREEN_SIZE;
+    io.ConfigFlags |= ImGuiConfigFlags_IsTouchScreen;  // thin scroll bars
+    ImGui::StyleColorsDark();
+    imgui::citro3d::init();
+
+    ImGuiTouch::Setup();  // imgui_touch: the touch layer (swipe, long press)
+
+    u64 last_tick = svcGetSystemTick();
+    while (aptMainLoop())
+    {
+        hidScanInput();
+        if (hidKeysDown() & KEY_START)
+            break;
+        ForwardFinger();
+
+        u64 tick = svcGetSystemTick();
+        io.DeltaTime = (float)((tick - last_tick) / (CPU_TICKS_PER_MSEC * 1000.0));
+        last_tick = tick;
+        ImGui::NewFrame();
+
+        // The touch layer's demo, in a window that fills the bottom screen
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(BOTTOM_SCREEN_SIZE);
+        ImGui::Begin("imgui_touch", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove);
+        ImGuiTouch::ShowDemoContents();
+        ImGui::End();
+
+        ImGui::Render();
+        MoveToBottomScreen(ImGui::GetDrawData());
+        double imgui_ms = (svcGetSystemTick() - tick) / CPU_TICKS_PER_MSEC;
+
+        C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+        imgui::citro3d::render(nullptr, nullptr, target);  // clears the target too
+        C3D_FrameEnd(0);
+
+        printf("\x1b[5;1HFrame:     %6.2f ms\nDear ImGui:%6.2f ms (CPU)\n", io.DeltaTime * 1000.0f, imgui_ms);
+    }
+
+    imgui::citro3d::exit();
+    ImGui::DestroyContext();
+    C3D_Fini();
+    gfxExit();
+    return 0;
+}
