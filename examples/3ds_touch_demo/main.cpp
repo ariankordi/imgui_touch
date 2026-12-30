@@ -2,11 +2,12 @@
 // Dear ImGui has no backend for it: ftpd's citro3d renderer draws, and libctru gives the finger here.
 // https://github.com/pthom/imgui_touch (MIT license)
 //
-// The screen reports one finger only: no pinch. The text fields have no keyboard.
+// The screen reports one finger only: no pinch. The text fields open the system's software keyboard.
 
 #include "imgui.h"
 #include "imgui_citro3d.h"
 #include "imgui_touch.h"
+#include "imgui_internal.h"  // ImGuiInputTextState
 #include <3ds.h>
 #include <citro3d.h>
 #include <float.h>
@@ -38,6 +39,58 @@ static void ForwardFinger()
     if (!down)
         io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);  // no finger: nothing stays hovered
     was_down = down;
+}
+
+// The system's software keyboard, for the active text field: it covers both screens, and returns once the user is done.
+// Call between two frames. Returns true if the keyboard was shown.
+static bool UpdateKeyboard()
+{
+    static bool closing = false;
+    ImGuiContext& g = *ImGui::GetCurrentContext();
+    ImGuiIO& io = ImGui::GetIO();
+    if (io.MouseDown[0] || g.InputEventsQueue.Size > 0)  // the tap, or the keyboard's text, is still on its way
+        return false;
+    if (closing)  // the field took the text: leave it, so that the next tap opens the keyboard again
+    {
+        ImGui::ClearActiveID();
+        closing = false;
+        return false;
+    }
+    ImGuiInputTextState* state = ImGui::GetInputTextState(ImGui::GetActiveID());
+    if (!io.WantTextInput || state == nullptr)
+        return false;
+
+    // The limit is in UTF-16 units, at most 3 bytes each in UTF-8. The result needs room for all of them:
+    // swkbdInputText() writes its final zero past the end of a shorter buffer.
+    const int max_length = state->BufCapacity - 1;
+    ImVector<char> text;
+    text.resize(max_length * 3 + 1);
+    SwkbdState keyboard;
+    swkbdInit(&keyboard, SWKBD_TYPE_NORMAL, 2, max_length);
+    swkbdSetInitialText(&keyboard, state->GetText());
+    u32 features = SWKBD_DARKEN_TOP_SCREEN | SWKBD_PREDICTIVE_INPUT;
+    if (state->Flags & ImGuiInputTextFlags_Multiline)
+        features |= SWKBD_MULTILINE;
+    swkbdSetFeatures(&keyboard, features);
+    if (state->Flags & ImGuiInputTextFlags_Password)
+        swkbdSetPasswordMode(&keyboard, SWKBD_PASSWORD_HIDE_DELAY);
+    SwkbdButton button = swkbdInputText(&keyboard, text.Data, text.Size);
+    if (swkbdGetResult(&keyboard) < 0)
+        printf("\x1b[9;1HswkbdInputText: error %d\n", swkbdGetResult(&keyboard));
+
+    if (button == SWKBD_BUTTON_CONFIRM)  // replaces the field's text, as if typed over it
+    {
+        state->SelectAll();
+        if (text[0] != 0)
+            io.AddInputCharactersUTF8(text.Data);
+        else
+        {
+            io.AddKeyEvent(ImGuiKey_Backspace, true);
+            io.AddKeyEvent(ImGuiKey_Backspace, false);
+        }
+    }
+    closing = true;
+    return true;
 }
 
 // The renderer takes both screens as one display: the top one (400x240), and the bottom one centered below it. Dear
@@ -114,6 +167,9 @@ int main(int, char**)
         C3D_FrameEnd(0);
 
         printf("\x1b[5;1HFrame:     %6.2f ms\nDear ImGui:%6.2f ms (CPU)\n", io.DeltaTime * 1000.0f, imgui_ms);
+
+        if (UpdateKeyboard())
+            last_tick = svcGetSystemTick();  // the time in the keyboard is not a frame's
     }
 
     imgui::citro3d::exit();
