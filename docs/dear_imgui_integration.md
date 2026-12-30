@@ -13,7 +13,7 @@ It started inside [imgui_kit](https://github.com/pthom/imgui_kit), a set of smal
 **Try it, see its manual**
 - Try it inside the ImGui Explorer (together with code): https://pthom.github.io/imgui_explorer/?lib=imguitouch
 - Try it online (no code): https://pthom.github.io/imgui_touch/
-- Phone demos: `examples/touch_demo` (GLFW, desktop and web), `examples/sdl3_touch_demo` (SDL3, desktop and iOS, the fingers from SDL), `examples/ios_touch_demo` (Metal, iOS, UIKit's touches), `examples/android_touch_demo` (imgui_impl_android, the pointers of the motion events, the keyboard's height) and `examples/3ds_touch_demo` (Nintendo 3DS, citro3d, one finger).
+- Phone demos: `examples/touch_demo` (GLFW, desktop and web), `examples/sdl3_touch_demo` (SDL3, desktop and iOS, the fingers from SDL), `examples/ios_touch_demo` (Metal, iOS, UIKit's touches), `examples/android_touch_demo` (imgui_impl_android, the pointers of the motion events, the keyboard's height) and `examples/3ds_touch_demo` (Nintendo 3DS, citro3d, one finger and the Circle Pad).
 
 **Context**
 * [ocornut/imgui#3379](https://github.com/ocornut/imgui/issues/3379) : drag to scroll

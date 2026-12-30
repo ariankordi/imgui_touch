@@ -2,7 +2,7 @@
 // Dear ImGui has no backend for it: ftpd's citro3d renderer draws, and libctru gives the finger here.
 // https://github.com/pthom/imgui_touch (MIT license)
 //
-// The screen reports one finger only: no pinch. The text fields open the system's software keyboard.
+// The text fields open the system's software keyboard, the buttons navigate, and the Circle Pad helps the finger pinch.
 
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "imgui.h"
@@ -12,6 +12,7 @@
 #include "imgui_internal.h"  // the active text field, ImVec4's operators
 #include <3ds.h>
 #include <citro3d.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -33,10 +34,28 @@ static const ImVec2 BOTTOM_SCREEN_SIZE(320.0f, 240.0f);
 // A tap, or the A button: the active text field may open the keyboard. Not after a hold (it selects text) or a long press.
 static bool keyboard_requested = false;
 
-// The finger, to Dear ImGui (as the mouse) and to the touch layer
-static void ForwardFinger()
+// The screen reports one finger only. While it is down, the stick adds a second one for the pinch, beside the first: up
+// spreads them, down brings them together. Returns true once it is there.
+static bool ForwardSecondFinger(ImVec2 first_pos, bool first_down, float stick_y)
 {
     static bool was_down = false;
+    static ImVec2 offset;  // from the first finger
+    if (!was_down && (!first_down || stick_y == 0.0f))
+        return false;
+    if (!was_down)  // on the side with the most room
+        offset = ImVec2(first_pos.x < BOTTOM_SCREEN_SIZE.x * 0.5f ? 60.0f : -60.0f, 0.0f);
+    const float zoom_speed = 1.5f;  // a full second of a stick held up multiplies the distance by exp(1.5)
+    offset *= expf(stick_y * zoom_speed * ImGui::GetIO().DeltaTime);
+    ImGuiTouchPhase phase = !first_down ? ImGuiTouchPhase_Ended : was_down ? ImGuiTouchPhase_Moved : ImGuiTouchPhase_Began;
+    ImGuiTouch::AddFingerEvent(1, first_pos + offset, phase);  // imgui_touch
+    was_down = first_down;
+    return true;
+}
+
+// The finger, to Dear ImGui (as the mouse) and to the touch layer
+static void ForwardFinger(ImVec2 stick)
+{
+    static bool was_down = false, pinched = false;
     static ImVec2 pos, start_pos;
     static double start_time;
     bool down = (hidKeysHeld() & KEY_TOUCH) != 0;
@@ -52,13 +71,15 @@ static void ForwardFinger()
     {
         start_pos = pos;
         start_time = ImGui::GetTime();
+        pinched = false;
     }
     const float tap_max_move = 10.0f;  // pixels
-    keyboard_requested = !down && ImLengthSqr(pos - start_pos) <= tap_max_move * tap_max_move
+    keyboard_requested = !down && !pinched && ImLengthSqr(pos - start_pos) <= tap_max_move * tap_max_move
                          && ImGui::GetTime() - start_time < ImGuiTouch::GetConfig().LongPressSeconds;
 
     ImGuiTouchPhase phase = !was_down ? ImGuiTouchPhase_Began : down ? ImGuiTouchPhase_Moved : ImGuiTouchPhase_Ended;
     ImGuiTouch::AddFingerEvent(0, pos, phase);  // imgui_touch
+    pinched |= ForwardSecondFinger(pos, down, stick.y);
 
     ImGuiIO& io = ImGui::GetIO();
     io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
@@ -156,7 +177,7 @@ static void UpdateKeyboard()
         swkbdSetPasswordMode(&keyboard, SWKBD_PASSWORD_HIDE_DELAY);
     SwkbdButton button = swkbdInputText(&keyboard, text.Data, text.Size);
     if (swkbdGetResult(&keyboard) < 0)
-        printf("\x1b[10;1HswkbdInputText: error %d\n", swkbdGetResult(&keyboard));
+        printf("\x1b[11;1HswkbdInputText: error %d\n", swkbdGetResult(&keyboard));
 
     if (button == SWKBD_BUTTON_CONFIRM)  // replaces the field's text
     {
@@ -194,6 +215,7 @@ int main(int, char**)
     consoleInit(GFX_TOP, nullptr);
     printf("imgui_touch %s, Dear ImGui %s\n\n"
            "D-Pad, A, B: navigate   Circle Pad: scroll\n"
+           "Touch and Circle Pad up/down: pinch\n"
            "START: exit\n", IMGUI_TOUCH_VERSION, IMGUI_VERSION);
 
     C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
@@ -221,8 +243,9 @@ int main(int, char**)
         hidScanInput();
         if (hidKeysDown() & KEY_START)
             break;
-        ForwardFinger();
-        ForwardGamepad(ReadStick());
+        ImVec2 stick = ReadStick();
+        ForwardFinger(stick);
+        ForwardGamepad((hidKeysHeld() & KEY_TOUCH) ? ImVec2() : stick);  // the stick pinches under a finger
 
         u64 tick = svcGetSystemTick();
         io.DeltaTime = (float)((tick - last_tick) / (CPU_TICKS_PER_MSEC * 1000.0));
@@ -244,7 +267,7 @@ int main(int, char**)
         imgui::citro3d::render(nullptr, nullptr, target);  // clears the target too
         C3D_FrameEnd(0);
 
-        printf("\x1b[7;1HFrame:     %6.2f ms\nDear ImGui:%6.2f ms (CPU)\n", io.DeltaTime * 1000.0f, imgui_ms);
+        printf("\x1b[8;1HFrame:     %6.2f ms\nDear ImGui:%6.2f ms (CPU)\n", io.DeltaTime * 1000.0f, imgui_ms);
 
         UpdateKeyboard();
     }
